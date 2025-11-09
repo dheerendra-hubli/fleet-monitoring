@@ -1,0 +1,119 @@
+version: "3.9"
+
+services:
+  # ======================================================
+  # PostgreSQL for Vehicle Management
+  # ======================================================
+  vehicle-db:
+    image: postgres:15
+    container_name: vehicle-db
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: postgres
+      POSTGRES_DB: vehicles
+    ports:
+      - "5432:5432"
+    volumes:
+      - vehicle_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+
+  # ======================================================
+  # PostgreSQL for Telemetry
+  # ======================================================
+  telemetry-db:
+    image: postgres:15
+    container_name: telemetry-db
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: postgres
+      POSTGRES_DB: telemetry
+    ports:
+      - "5433:5432"
+    volumes:
+      - telemetry_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+
+  # ======================================================
+  # RabbitMQ Broker
+  # ======================================================
+  rabbitmq:
+    image: rabbitmq:3-management
+    container_name: rabbitmq
+    ports:
+      - "5672:5672"      # AMQP
+      - "15672:15672"    # Management console
+    environment:
+      RABBITMQ_DEFAULT_USER: guest
+      RABBITMQ_DEFAULT_PASS: guest
+    healthcheck:
+      test: ["CMD-SHELL", "rabbitmqctl status"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  # ======================================================
+  # Vehicle Service (FastAPI)
+  # ======================================================
+  vehicle-service:
+    build: ./vehicle-service
+    container_name: vehicle-service
+    depends_on:
+      vehicle-db:
+        condition: service_healthy
+      rabbitmq:
+        condition: service_healthy
+    environment:
+      VEHICLE_DB_URL: postgresql://postgres:postgres@vehicle-db:5432/vehicles
+      TELEMETRY_API_URL: http://telemetry-service:8001
+      RABBITMQ_HOST: rabbitmq
+    ports:
+      - "8000:8000"
+    command: ["sh", "-c", "sleep 5 && uvicorn app.main:app --host 0.0.0.0 --port 8000"]
+
+  # ======================================================
+  # Telemetry Service (FastAPI)
+  # ======================================================
+  telemetry-service:
+    build: ./telemetry-service
+    container_name: telemetry-service
+    depends_on:
+      telemetry-db:
+        condition: service_healthy
+      rabbitmq:
+        condition: service_healthy
+    environment:
+      TELEMETRY_DB_URL: postgresql://postgres:postgres@telemetry-db:5432/telemetry
+      VEHICLE_SERVICE_URL: http://vehicle-service:8000
+      RABBITMQ_HOST: rabbitmq
+    ports:
+      - "8001:8001"
+    command: ["sh", "-c", "sleep 5 && uvicorn app.main:app --host 0.0.0.0 --port 8001"]
+
+  # ======================================================
+  # Telemetry Simulator
+  # ======================================================
+  simulator:
+    build: ./simulator
+    container_name: simulator
+    depends_on:
+      - telemetry-service
+      - vehicle-service
+    environment:
+      VEHICLE_SERVICE_URL: http://vehicle-service:8000
+      TELEMETRY_SERVICE_URL: http://telemetry-service:8001
+    command: ["python", "send_telemetry.py"]
+
+# ======================================================
+# Named Volumes
+# ======================================================
+volumes:
+  vehicle_data:
+  telemetry_data:
